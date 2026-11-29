@@ -32,6 +32,7 @@ video_compressor/
 🛠 기술 스택
 
 구분,기술 및 도구
+| --- | --- |
 |Language | Python 3 |
 |GUI Framework | PySide6 (Qt for Python)|
 |Media Engine | FFmpeg , FFprobe|
