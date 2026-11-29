@@ -29,7 +29,7 @@ video_compressor/
 
 ```
 
-🛠 기술 스택
+## 🛠 기술 스택
 
 |구분 | 기술 및 도구 |
 | --- | --- |
@@ -40,7 +40,7 @@ video_compressor/
 
 
 
-✨ 주요 기능
+## ✨ 주요 기능
 재귀적 멀티 폴더 드래그 앤 드롭: 여러 폴더와 파일을 한 번에 드래그하면 하위 디렉터리(os.walk)를 자동 탐색하고, 이미 압축된 결과물(*_compressed)은 자동 필터링합니다.
 
 화질/압축률 프리셋 & 색공간 유지: 고화질(QP 19/21/23), 균형(QP 22/24/26), 극한 압축(QP 25/27/29) 프리셋을 지원하며, 원본의 10-bit(p010le) 및 색공간(colorspace, color_primaries, color_trc)을 자동 감지해 유지합니다.
@@ -55,7 +55,7 @@ video_compressor/
 
 원본 안전 보호: 압축 성공 및 용량 감소가 검증된 경우에만 선택적으로 Windows 휴지통으로 이동하며, 실패·취소 시에는 미완성 출력 파일만 제거합니다.
 
-🔥 핵심 트러블슈팅 및 성능 최적화 (Troubleshooting)
+## 🔥 핵심 트러블슈팅 및 성능 최적화 (Troubleshooting)
 대규모 실사용 데이터(5TB, 약 20,000개 파일)를 처리하면서 마주친 병목과 이를 해결한 과정입니다.
 
 1. 20,000개 파일 대기열 시작 시 UI 프리징(응답 없음) 해결
@@ -113,11 +113,9 @@ PySide6 표준 네임스페이스(Qt.WidgetAttribute, Qt.WindowType, Qt.GlobalCo
 개발 환경(.py)과 단일 실행 파일(sys._MEIPASS) 모두에서 아이콘 등 리소스를 안전하게 로드하는 resource_path() 유틸리티를 분리했습니다.
 
 
-🚀 설치 및 실행 방법
+## 🚀 설치 및 실행 방법
 1. 사전 요구사항
 OS: Windows 10 / 11
-
-Hardware: AMD Radeon GPU (VCN / AMF H.265 인코딩 지원)
 
 External Tools: ffmpeg 및 ffprobe 설치 후 시스템 환경 변수(PATH) 등록
 
