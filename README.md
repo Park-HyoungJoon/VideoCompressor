@@ -32,11 +32,10 @@ video_compressor/
 🛠 기술 스택
 
 구분,기술 및 도구
-Language,Python 3
-GUI Framework,PySide6 (Qt for Python)
-Media Engine,"FFmpeg (hevc_amf CQP), FFprobe"
-System / OS API,"Windows Shell API (SHFileOperationW 휴지통 안전 이동), subprocess"
-Build & Packaging,PyInstaller (--onefile --windowed)
+|Language | Python 3 |
+|GUI Framework | PySide6 (Qt for Python)|
+|Media Engine | FFmpeg , FFprobe|
+|Build & Packaging | PyInstaller|
 
 
 
