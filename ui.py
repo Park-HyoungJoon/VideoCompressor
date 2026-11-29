@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -26,8 +27,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from probe_utils import (
+    ENCODER_CANDIDATES,
     QUALITY_PRESETS,
     check_skip_before_encode,
+    detect_best_encoders,
     is_already_compressed_file,
     resource_path,
 )
@@ -104,8 +107,8 @@ class VideoCompressorApp(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Video2X 초고속 용량 압축기 (AMD H.265)")
-        self.resize(1220, 660)
+        self.setWindowTitle("Video2X 초고속 용량 압축기 (Auto GPU / H.265)")
+        self.resize(1240, 660)
         self.setAcceptDrops(True)
 
         self.workers = {}
@@ -114,6 +117,7 @@ class VideoCompressorApp(QMainWindow):
         self.completed_count = 0
         self.skipped_count = 0
         self._state_dirty = False
+        self.detected_encoders = []
 
         self.save_timer = QTimer(self)
         self.save_timer.setSingleShot(True)
@@ -123,6 +127,7 @@ class VideoCompressorApp(QMainWindow):
         self.apply_stylesheet()
         self.init_ui()
         self.init_tray()
+        self.refresh_detected_encoders(show_status=False)
         self.load_queue_state()
 
     def get_state_file_path(self) -> str:
@@ -132,6 +137,35 @@ class VideoCompressorApp(QMainWindow):
             else os.path.dirname(os.path.abspath(__file__))
         )
         return os.path.join(base_dir, "compressor_queue_state.json")
+
+    def refresh_detected_encoders(self, show_status: bool = True):
+        """현재 PC에서 사용 가능한 GPU/CPU 인코더를 자동 감지합니다."""
+        self.detected_encoders = detect_best_encoders()
+        usable_names = ", ".join(name for name, _ in self.detected_encoders)
+        self.encoder_info_lbl.setText(f"감지된 인코더: {usable_names}")
+        if show_status:
+            self.toast.show_toast(
+                "🔍 인코더 감지 완료",
+                f"사용 가능: {usable_names}",
+                duration_ms=2800,
+            )
+
+    def get_encoder_chain(self) -> list[str]:
+        """선택한 모드 또는 자동 감지 결과에 따른 인코더 실행 순서(폴백 포함)를 반환합니다."""
+        selected_mode = self.encoder_combo.currentData()
+        detected_codes = [enc for enc, _ in self.detected_encoders]
+
+        if selected_mode and selected_mode != "auto":
+            chain = [selected_mode]
+            for fallback_enc in detected_codes + ["libx265"]:
+                if fallback_enc not in chain:
+                    chain.append(fallback_enc)
+            return chain
+
+        chain = list(detected_codes)
+        if "libx265" not in chain:
+            chain.append("libx265")
+        return chain
 
     def schedule_state_save(self, delay_ms: int = 2500):
         self._state_dirty = True
@@ -180,6 +214,7 @@ class VideoCompressorApp(QMainWindow):
             "preset": self.get_selected_preset(),
             "concurrent": self.concurrent_spin.value(),
             "trash": self.trash_checkbox.isChecked(),
+            "encoder_mode": self.encoder_combo.currentData() or "auto",
             "items": items,
         }
 
@@ -215,6 +250,11 @@ class VideoCompressorApp(QMainWindow):
             self.concurrent_spin.setValue(int(data["concurrent"]))
         if "trash" in data:
             self.trash_checkbox.setChecked(bool(data["trash"]))
+
+        saved_mode = data.get("encoder_mode", "auto")
+        idx = self.encoder_combo.findData(saved_mode)
+        if idx >= 0:
+            self.encoder_combo.setCurrentIndex(idx)
 
         items = data.get("items", [])
         if not items:
@@ -473,7 +513,7 @@ class VideoCompressorApp(QMainWindow):
             QPushButton#FolderBtn:hover {
                 background-color: #374151;
             }
-            QSpinBox {
+            QSpinBox, QComboBox {
                 background-color: #18191c;
                 border: 1px solid #3e4047;
                 border-radius: 5px;
@@ -525,7 +565,7 @@ class VideoCompressorApp(QMainWindow):
         title_lbl = QLabel("🎬 Video2X 초고속 용량 압축기")
         title_lbl.setObjectName("TitleLabel")
         sub_lbl = QLabel(
-            "파일이나 폴더를 드래그하세요. 용량 증가 조기 감지 및 상태 저장이 적용되어 있습니다."
+            "AMD / NVIDIA / Intel GPU 자동 감지 및 스위칭과 용량 증가 조기 감지를 지원합니다."
         )
         sub_lbl.setObjectName("SubLabel")
         title_box.addWidget(title_lbl)
@@ -533,6 +573,19 @@ class VideoCompressorApp(QMainWindow):
         top_layout.addLayout(title_box)
 
         top_layout.addStretch()
+
+        top_layout.addWidget(QLabel("인코더:"))
+        self.encoder_combo = QComboBox()
+        self.encoder_combo.addItem("자동 감지 (추천)", "auto")
+        for enc_code, enc_label in ENCODER_CANDIDATES:
+            self.encoder_combo.addItem(enc_label, enc_code)
+        top_layout.addWidget(self.encoder_combo)
+
+        self.detect_btn = QPushButton("감지 새로고침")
+        self.detect_btn.clicked.connect(
+            lambda: self.refresh_detected_encoders(show_status=True)
+        )
+        top_layout.addWidget(self.detect_btn)
 
         top_layout.addWidget(QLabel("동시 실행:"))
         self.concurrent_spin = QSpinBox()
@@ -561,9 +614,18 @@ class VideoCompressorApp(QMainWindow):
         options_layout = QVBoxLayout(options_card)
         options_layout.setSpacing(8)
 
+        preset_header = QHBoxLayout()
         preset_title = QLabel("⚙️ 화질 및 압축률 설정 (변환 시작 전 선택)")
         preset_title.setStyleSheet("font-weight: bold; color: #60a5fa;")
-        options_layout.addWidget(preset_title)
+        preset_header.addWidget(preset_title)
+        preset_header.addStretch()
+
+        self.encoder_info_lbl = QLabel("감지된 인코더: 확인 중...")
+        self.encoder_info_lbl.setStyleSheet(
+            "color: #34d399; font-size: 12px; font-weight: bold;"
+        )
+        preset_header.addWidget(self.encoder_info_lbl)
+        options_layout.addLayout(preset_header)
 
         radio_layout = QHBoxLayout()
         self.preset_group = QButtonGroup(self)
@@ -585,7 +647,7 @@ class VideoCompressorApp(QMainWindow):
         trash_layout.addWidget(self.trash_checkbox)
 
         hint_lbl = QLabel(
-            "※ 닫기(X) 시 트레이로 이동하며, 진행 중 용량 증가가 감지되면 즉시 중단하고 삭제합니다."
+            "※ 닫기(X) 시 트레이로 이동하며, 하드웨어 인코더 오류 시 CPU 폴백 및 용량 증가 조기 감지를 수행합니다."
         )
         hint_lbl.setStyleSheet("color: #9ca3af; font-size: 12px;")
         trash_layout.addWidget(hint_lbl)
@@ -785,6 +847,7 @@ class VideoCompressorApp(QMainWindow):
         max_concurrent = self.concurrent_spin.value()
         preset_key = self.get_selected_preset()
         send_to_trash = self.trash_checkbox.isChecked()
+        encoder_chain = self.get_encoder_chain()
 
         checked_in_batch = 0
         max_scan_per_tick = 25
@@ -826,6 +889,7 @@ class VideoCompressorApp(QMainWindow):
                 output_path,
                 preset_key,
                 send_to_trash,
+                encoder_chain=encoder_chain,
             )
             worker.progress_signal.connect(self.update_progress)
             worker.finished_signal.connect(self.on_worker_finished)

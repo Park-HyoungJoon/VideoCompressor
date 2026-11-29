@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-# 화질 프리셋 정의 (AMD AMF CQP 기준)
+# 화질 프리셋 정의 (AMD AMF CQP 기준 및 타 인코더 매핑)
 QUALITY_PRESETS = {
     "high": {
         "name": "고화질 우선 (원본급 화질, 용량 약 60~75% 감소)",
@@ -23,6 +23,14 @@ QUALITY_PRESETS = {
         "est_hevc_ratio": 0.30,
     },
 }
+
+# 하드웨어 / 소프트웨어 인코더 후보 정의 (우선순위 순)
+ENCODER_CANDIDATES = [
+    ("hevc_amf", "AMD AMF (H.265)"),
+    ("hevc_nvenc", "NVIDIA NVENC (H.265)"),
+    ("hevc_qsv", "Intel QSV (H.265)"),
+    ("libx265", "CPU x265 (폴백)"),
+]
 
 # Windows Shell 휴지통 이동 상수
 FO_DELETE = 3
@@ -86,6 +94,159 @@ def send_to_recycle_bin(file_path: str) -> tuple[bool, str]:
         return False, f"휴지통 이동 코드({res})"
     except Exception as e:
         return False, f"휴지통 이동 오류({e})"
+
+
+def get_compiled_encoders() -> set[str]:
+    """현재 ffmpeg 바이너리에 포함된 인코더 이름 목록을 조회합니다."""
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        found = set()
+        for line in res.stdout.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[1] in {
+                enc for enc, _ in ENCODER_CANDIDATES
+            }:
+                found.add(parts[1])
+        return found
+    except Exception:
+        return set()
+
+
+def is_encoder_usable(encoder_name: str) -> bool:
+    """짧은 더미 프레임을 인코딩해 실제 하드웨어/드라이버에서 동작 가능한지 검증합니다."""
+    cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=128x128:r=30:d=0.2",
+        "-c:v",
+        encoder_name,
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        res = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def detect_best_encoders() -> list[tuple[str, str]]:
+    """현재 PC에서 실제 사용 가능한 H.265 인코더 목록을 우선순위대로 반환합니다."""
+    compiled = get_compiled_encoders()
+    usable = []
+    for enc, label in ENCODER_CANDIDATES:
+        if compiled and enc not in compiled:
+            continue
+        if is_encoder_usable(enc):
+            usable.append((enc, label))
+
+    if not usable:
+        usable.append(("libx265", "CPU x265 (폴백)"))
+    return usable
+
+
+def build_video_encode_args(
+    encoder: str, preset_key: str, target_pix_fmt: str, color_info: dict
+) -> list[str]:
+    """선택된 인코더(AMD AMF / NVIDIA NVENC / Intel QSV / CPU x265)에 맞는 옵션을 생성합니다."""
+    qp_map = {
+        "high": ("19", "21", "23", "19", "slow"),
+        "balanced": ("22", "24", "26", "23", "medium"),
+        "compact": ("25", "27", "29", "27", "fast"),
+    }
+    qp_i, qp_p, qp_b, crf_or_q, cpu_preset = qp_map.get(
+        preset_key, qp_map["balanced"]
+    )
+
+    args = ["-c:v", encoder]
+
+    if encoder == "hevc_amf":
+        args += [
+            "-quality",
+            "quality",
+            "-rc",
+            "cqp",
+            "-qp_i",
+            qp_i,
+            "-qp_p",
+            qp_p,
+            "-qp_b",
+            qp_b,
+        ]
+    elif encoder == "hevc_nvenc":
+        nv_preset = {"high": "p6", "balanced": "p5", "compact": "p4"}.get(
+            preset_key, "p5"
+        )
+        args += [
+            "-preset",
+            nv_preset,
+            "-rc",
+            "constqp",
+            "-qp",
+            qp_p,
+        ]
+    elif encoder == "hevc_qsv":
+        qsv_preset = {
+            "high": "slow",
+            "balanced": "medium",
+            "compact": "veryfast",
+        }.get(preset_key, "medium")
+        args += [
+            "-preset",
+            qsv_preset,
+            "-q",
+            qp_p,
+        ]
+    else:  # libx265
+        args += [
+            "-crf",
+            crf_or_q,
+            "-preset",
+            cpu_preset,
+        ]
+
+    if target_pix_fmt:
+        pix = (
+            "yuv420p10le"
+            if (encoder == "libx265" and target_pix_fmt == "p010le")
+            else target_pix_fmt
+        )
+        args += ["-pix_fmt", pix]
+
+    if color_info.get("colorspace") and color_info["colorspace"] != "unknown":
+        args += ["-colorspace", color_info["colorspace"]]
+    if (
+        color_info.get("color_primaries")
+        and color_info["color_primaries"] != "unknown"
+    ):
+        args += ["-color_primaries", color_info["color_primaries"]]
+    if color_info.get("color_trc") and color_info["color_trc"] != "unknown":
+        args += ["-color_trc", color_info["color_trc"]]
+
+    return args
 
 
 def check_skip_before_encode(
